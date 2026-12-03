@@ -1,0 +1,129 @@
+rules:
+  - id: mcp-tool-arbitrary-file-access
+    mode: taint
+    severity: ERROR
+    languages:
+      - python
+    message: >-
+      An unvalidated file path parameter from an `@mcp.tool()` or `@tool`
+      function flows into a filesystem operation. An attacker can supply path
+      traversal sequences (e.g., `../../etc/passwd`) to read, overwrite, or
+      delete arbitrary files on the server. Remediation: Resolve the canonical
+      path using `Path(user_path).resolve()` or `os.path.realpath()` and verify
+      it resides within an allowed base directory using `is_relative_to()`.
+    metadata:
+      cwe:
+        - "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"
+      owasp:
+        - "A01:2021 - Broken Access Control"
+        - "LLM07:2025 - Insecure Plugin Design"
+      category: security
+      technology:
+        - python
+        - mcp
+        - langchain
+      confidence: HIGH
+      impact: HIGH
+      likelihood: HIGH
+      subcategory:
+        - vuln
+    pattern-sources:
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR(...)
+              def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR
+              def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR(...)
+              async def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR
+              async def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+
+    pattern-sanitizers:
+      # Path.resolve() paired with is_relative_to() check
+      - patterns:
+          - pattern-inside: |
+              if not $RESOLVED.is_relative_to($BASE):
+                ...
+              ...
+          - focus-metavariable: $RESOLVED
+      - patterns:
+          - pattern-inside: |
+              if $RESOLVED.is_relative_to($BASE):
+                ...
+          - focus-metavariable: $RESOLVED
+      # os.path.realpath / abspath paired with commonpath check
+      - patterns:
+          - pattern-inside: |
+              if os.path.commonpath([$BASE, $RESOLVED]) != $BASE:
+                ...
+              ...
+          - focus-metavariable: $RESOLVED
+      # Stripping directory components via os.path.basename
+      - pattern: os.path.basename($PATH)
+      - patterns:
+          - pattern: os.path.join($BASE, os.path.basename($PATH))
+          - focus-metavariable: $PATH
+
+    pattern-sinks:
+      - patterns:
+          - pattern: open($PATH, ...)
+          - focus-metavariable: $PATH
+          - pattern-not-inside: |
+              $SAFE_NAME = os.path.basename($PATH)
+              ...
+      - patterns:
+          - pattern-either:
+              - pattern: pathlib.Path($PATH).read_text(...)
+              - pattern: pathlib.Path($PATH).read_bytes(...)
+              - pattern: pathlib.Path($PATH).write_text(...)
+              - pattern: pathlib.Path($PATH).write_bytes(...)
+              - pattern: pathlib.Path($PATH).unlink(...)
+              - pattern: pathlib.Path($PATH).open(...)
+              - pattern: $PATH.read_text(...)
+              - pattern: $PATH.read_bytes(...)
+              - pattern: $PATH.write_text(...)
+              - pattern: $PATH.write_bytes(...)
+              - pattern: $PATH.unlink(...)
+              - pattern: $PATH.open(...)
+          - focus-metavariable: $PATH
+          - pattern-not-inside: |
+              if not $RESOLVED.is_relative_to($BASE):
+                ...
+              ...
+      - patterns:
+          - pattern-either:
+              - pattern: os.remove($PATH, ...)
+              - pattern: os.unlink($PATH, ...)
+              - pattern: os.rmdir($PATH, ...)
+              - pattern: shutil.rmtree($PATH, ...)
+              - pattern: shutil.copy($PATH, ...)
+              - pattern: shutil.copyfile($PATH, ...)
+              - pattern: shutil.move($PATH, ...)
+          - focus-metavariable: $PATH

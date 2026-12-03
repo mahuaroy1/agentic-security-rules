@@ -1,0 +1,157 @@
+rules:
+  - id: agentic-tool-ssrf
+    mode: taint
+    severity: ERROR
+    languages:
+      - python
+    message: >-
+      An untrusted URL derived from an LLM output or agent tool argument is
+      passed to an outbound HTTP client without domain or IP validation. An
+      attacker can induce Server-Side Request Forgery (SSRF) to access cloud
+      metadata endpoints (e.g., `169.254.169.254`) or internal services.
+      Remediation: Validate the parsed hostname against an explicit domain
+      allowlist and block private/link-local IP ranges before issuing requests.
+    metadata:
+      cwe:
+        - "CWE-918: Server-Side Request Forgery (SSRF)"
+      owasp:
+        - "A10:2021 - Server-Side Request Forgery (SSRF)"
+        - "LLM07:2025 - Insecure Plugin Design"
+      category: security
+      technology:
+        - python
+        - langchain
+        - mcp
+        - openai
+        - anthropic
+      confidence: HIGH
+      impact: HIGH
+      likelihood: HIGH
+      subcategory:
+        - vuln
+    pattern-sources:
+      # LLM SDK responses
+      - pattern: $RESP.choices[0].message.content
+      - pattern: $RESP.content[0].text
+      - pattern: $CHAIN.invoke(...)
+      - pattern: $AGENT.run(...)
+      # MCP and LangChain tool parameters
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR(...)
+              def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR
+              def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR(...)
+              async def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+
+    pattern-sanitizers:
+      # Known allowlist and URL-validation helper calls.
+      - patterns:
+          - pattern: is_safe_url($URL)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: validate_url($URL)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: check_ssrf($URL)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: verify_public_url($URL)
+          - focus-metavariable: $URL
+      # Domain allowlist check on parsed URL or raw URL
+      - patterns:
+          - pattern-inside: |
+              if $HOST not in $ALLOWED_DOMAINS:
+                ...
+              ...
+          - pattern: $HOST
+          - focus-metavariable: $HOST
+      - patterns:
+          - pattern-inside: |
+              $PARSED = urllib.parse.urlparse($URL)
+              ...
+              if $PARSED.hostname not in $ALLOWLIST:
+                ...
+              ...
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-inside: |
+              $PARSED = urllib.parse.urlparse($URL)
+              ...
+              if $PARSED.hostname in $ALLOWLIST:
+                ...
+          - focus-metavariable: $URL
+      # Explicit SSRF / URL validation helper functions
+      - patterns:
+          - pattern: $VALIDATOR($URL)
+          - metavariable-regex:
+              metavariable: $VALIDATOR
+              regex: .*(validate_url|is_safe_url|check_ssrf|verify_public_url).*
+
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.get($URL, ...)
+              - pattern: requests.post($URL, ...)
+              - pattern: requests.put($URL, ...)
+              - pattern: requests.delete($URL, ...)
+              - pattern: requests.head($URL, ...)
+              - pattern: requests.request($METHOD, $URL, ...)
+              - pattern: $SESSION.get($URL, ...)
+              - pattern: $SESSION.post($URL, ...)
+          - focus-metavariable: $URL
+          - pattern-not-inside: |
+              $PARSED = urllib.parse.urlparse($URL)
+              ...
+              if $PARSED.hostname not in $ALLOWED:
+                ...
+              ...
+          - pattern-not-inside: |
+              if not $VALIDATOR($URL):
+                ...
+              ...
+      - patterns:
+          - pattern-either:
+              - pattern: httpx.get($URL, ...)
+              - pattern: httpx.post($URL, ...)
+              - pattern: httpx.put($URL, ...)
+              - pattern: httpx.delete($URL, ...)
+              - pattern: httpx.request($METHOD, $URL, ...)
+              - pattern: $CLIENT.get($URL, ...)
+              - pattern: $CLIENT.post($URL, ...)
+          - focus-metavariable: $URL
+          - pattern-not-inside: |
+              $PARSED = urllib.parse.urlparse($URL)
+              ...
+              if $PARSED.hostname not in $ALLOWED:
+                ...
+              ...
+          - pattern-not-inside: |
+              if not $VALIDATOR($URL):
+                ...
+              ...
+      - patterns:
+          - pattern-either:
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: aiohttp.ClientSession().get($URL, ...)
+          - focus-metavariable: $URL

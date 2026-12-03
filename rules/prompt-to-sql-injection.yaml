@@ -1,0 +1,80 @@
+rules:
+  - id: agentic-prompt-to-sqli
+    mode: taint
+    severity: ERROR
+    languages:
+      - python
+    message: >-
+      Untrusted LLM output or agent tool parameter flows into a raw SQL query
+      without parameterization. An attacker can manipulate the prompt or tool
+      input to execute arbitrary SQL commands (Prompt-to-SQL Injection).
+      Remediation: Use parameterized queries (e.g., `cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))`)
+      or validate dynamic identifiers against a strict allowlist.
+    metadata:
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
+      owasp:
+        - "A03:2021 - Injection"
+        - "LLM01:2025 - Prompt Injection"
+      category: security
+      technology:
+        - python
+        - langchain
+        - mcp
+        - openai
+        - anthropic
+      confidence: HIGH
+      impact: HIGH
+      likelihood: HIGH
+      subcategory:
+        - vuln
+    pattern-sources:
+      # OpenAI SDK response content
+      - patterns:
+          - pattern: $RESP.choices[0].message.content
+      # Anthropic SDK response content
+      - patterns:
+          - pattern: $RESP.content[0].text
+      # LangChain / CrewAI execution outputs
+      - pattern-either:
+          - pattern: $CHAIN.invoke(...)
+          - pattern: $CHAIN.ainvoke(...)
+          - pattern: $AGENT.run(...)
+          - pattern: $CREW.kickoff(...)
+      # Parameters passed directly into MCP or LangChain tools
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR(...)
+              def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              @$DECORATOR
+              def $FUNC(..., $PARAM, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $DECORATOR
+              regex: ^(mcp\.tool|tool)$
+          - focus-metavariable: $PARAM
+
+    pattern-sanitizers:
+      # Explicit SQL identifier escaping / quoting helpers
+      - pattern: psycopg2.sql.Identifier(...)
+      - pattern: sqlalchemy.sql.quoted_name(...)
+      - pattern: validate_sql_identifier(...)
+
+    pattern-sinks:
+      # Taint must reach the SQL statement itself, not parameterized values.
+      - patterns:
+          - pattern: $CURSOR.execute($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $CURSOR.executemany($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: sqlalchemy.text($QUERY)
+          - focus-metavariable: $QUERY
